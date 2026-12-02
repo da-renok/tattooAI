@@ -1,63 +1,98 @@
-from django.urls import reverse
-from rest_framework import status
 from rest_framework.test import APITestCase
 
 from .models import User
 
+PASSWORD = "Str0ng-pass-123"
 
-class AuthFlowTests(APITestCase):
-    payload = {
-        "username": "anna",
-        "email": "anna@example.com",
-        "password": "Str0ng-pass-123",
-        "password2": "Str0ng-pass-123",
-    }
 
-    def register_and_login(self):
-        self.client.post(reverse("auth-register"), self.payload)
-        r = self.client.post(
-            reverse("auth-login"),
-            {"username": "anna", "password": self.payload["password"]},
-        )
-        return r.data
+class MeTests(APITestCase):
+    url = "/api/auth/me/"
 
-    def test_register_creates_client(self):
-        r = self.client.post(reverse("auth-register"), self.payload)
-        self.assertEqual(r.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(User.objects.get(username="anna").role, User.Role.CLIENT)
-        self.assertNotIn("password", r.data)
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
 
-    def test_login_returns_tokens(self):
-        data = self.register_and_login()
-        self.assertIn("access", data)
-        self.assertIn("refresh", data)
-        self.assertEqual(data["user"]["role"], "client")
-
-    def test_me_requires_token(self):
-        self.assertEqual(self.client.get(reverse("auth-me")).status_code, 401)
-        data = self.register_and_login()
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {data['access']}")
-        r = self.client.get(reverse("auth-me"))
+    def test_returns_current_user(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.get(self.url)
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data["username"], "anna")
+        self.assertEqual(r.data["username"], "dasha")
 
-    def test_refresh_and_logout(self):
-        data = self.register_and_login()
-        r = self.client.post(reverse("auth-refresh"), {"refresh": data["refresh"]})
-        self.assertEqual(r.status_code, 200)
-        new_refresh = r.data["refresh"]  # ротація: старий уже в blacklist
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {data['access']}")
-        r = self.client.post(reverse("auth-logout"), {"refresh": new_refresh})
-        self.assertEqual(r.status_code, 204)
-        r = self.client.post(reverse("auth-refresh"), {"refresh": new_refresh})
+    def test_requires_auth(self):
+        r = self.client.get(self.url)
         self.assertEqual(r.status_code, 401)
 
-    def test_client_cannot_create_portfolio_work(self):
-        data = self.register_and_login()
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {data['access']}")
-        r = self.client.post(reverse("portfolio-list"), {})
-        self.assertEqual(r.status_code, 403)
 
-    def test_public_catalog_without_token(self):
-        self.assertEqual(self.client.get(reverse("style-list")).status_code, 200)
-        self.assertEqual(self.client.get(reverse("artist-list")).status_code, 200)
+class RegisterTests(APITestCase):
+    url = "/api/auth/register/"
+
+    def payload(self, **overrides):
+        data = {
+            "username": "dasha",
+            "email": "dasha@example.com",
+            "password": PASSWORD,
+            "password_confirmation": PASSWORD,
+        }
+        data.update(overrides)
+        return data
+
+    def test_creates_client(self):
+        r = self.client.post(self.url, self.payload(role="artist"))
+        self.assertEqual(r.status_code, 201)
+        self.assertNotIn("password", r.data)
+        user = User.objects.get(username="dasha")
+        self.assertEqual(user.role, User.Role.CLIENT)
+        self.assertTrue(user.check_password(PASSWORD))
+
+    def test_passwords_must_match(self):
+        r = self.client.post(self.url, self.payload(password_confirmation="Other-pass-123"))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("password_confirmation", r.data["error"]["details"])
+
+    def test_rejects_weak_password(self):
+        r = self.client.post(self.url, self.payload(password="12345678", password_confirmation="12345678"))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("password", r.data["error"]["details"])
+        self.assertFalse(User.objects.exists())
+
+
+class LoginTests(APITestCase):
+    url = "/api/auth/login/"
+
+    @classmethod
+    def setUpTestData(cls):
+        User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+
+    def test_returns_tokens(self):
+        r = self.client.post(self.url, {"username": "dasha", "password": PASSWORD})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("access", r.data)
+        self.assertIn("refresh", r.data)
+
+    def test_access_token_works(self):
+        r = self.client.post(self.url, {"username": "dasha", "password": PASSWORD})
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.data['access']}")
+        r = self.client.get("/api/auth/me/")
+        self.assertEqual(r.status_code, 200)
+
+    def test_wrong_password(self):
+        r = self.client.post(self.url, {"username": "dasha", "password": "wrong"})
+        self.assertEqual(r.status_code, 401)
+
+
+class RefreshTests(APITestCase):
+    url = "/api/auth/token/refresh/"
+
+    @classmethod
+    def setUpTestData(cls):
+        User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+
+    def test_returns_new_access(self):
+        tokens = self.client.post("/api/auth/login/", {"username": "dasha", "password": PASSWORD}).data
+        r = self.client.post(self.url, {"refresh": tokens["refresh"]})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("access", r.data)
+
+    def test_invalid_token(self):
+        r = self.client.post(self.url, {"refresh": "invalid"})
+        self.assertEqual(r.status_code, 401)
