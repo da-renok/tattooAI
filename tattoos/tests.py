@@ -21,8 +21,8 @@ def tearDownModule():
     shutil.rmtree(TEST_MEDIA, ignore_errors=True)
 
 
-def create_sketch(user, prompt="wolf"):
-    sketch = Sketch(client=user, prompt=prompt)
+def create_sketch(user, prompt="wolf", is_saved=True):
+    sketch = Sketch(client=user, prompt=prompt, is_saved=is_saved)
     sketch.image.save("sketch.jpg", ContentFile(b"fake image"))
     return sketch
 
@@ -76,6 +76,14 @@ class SketchListTests(APITestCase):
         r = self.client.get(self.url)
         self.assertEqual(r.status_code, 401)
 
+    def test_hides_unsaved_sketches(self):
+        create_sketch(self.user, "saved")
+        create_sketch(self.user, "draft", is_saved=False)
+        self.client.force_authenticate(self.user)
+        r = self.client.get(self.url)
+        self.assertEqual(r.data["count"], 1)
+        self.assertEqual([s["prompt"] for s in r.data["results"]], ["saved"])
+
 
 @override_settings(MEDIA_ROOT=TEST_MEDIA)
 @patch("tattoos.views.generate_sketch")
@@ -118,6 +126,50 @@ class SketchCreateTests(APITestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn("prompt", r.data["error"]["details"])
         generate_mock.assert_not_called()
+
+    def test_new_sketch_is_unsaved(self, generate_mock):
+        generate_mock.return_value = b"fake image"
+        r = self.client.post(self.url, {"prompt": "wolf"})
+        self.assertEqual(r.status_code, 201)
+        self.assertFalse(r.data["is_saved"])
+        self.assertFalse(Sketch.objects.get().is_saved)
+
+    def test_replaces_previous_unsaved_sketch(self, generate_mock):
+        generate_mock.return_value = b"fake image"
+        old = create_sketch(self.user, "old", is_saved=False)
+        old_path = old.image.path
+        saved = create_sketch(self.user, "saved")
+        r = self.client.post(self.url, {"prompt": "wolf"})
+        self.assertEqual(r.status_code, 201)
+        self.assertFalse(Sketch.objects.filter(id=old.id).exists())
+        self.assertFalse(os.path.exists(old_path))
+        self.assertTrue(Sketch.objects.filter(id=saved.id).exists())
+        self.assertTrue(os.path.exists(saved.image.path))
+        self.assertEqual(
+            sorted(Sketch.objects.values_list("prompt", flat=True)), ["saved", "wolf"]
+        )
+
+    def test_keeps_unsaved_sketch_when_generation_fails(self, generate_mock):
+        generate_mock.side_effect = SketchGenerationUnavailable()
+        old = create_sketch(self.user, is_saved=False)
+        r = self.client.post(self.url, {"prompt": "wolf"})
+        self.assertEqual(r.status_code, 503)
+        self.assertTrue(Sketch.objects.filter(id=old.id).exists())
+        self.assertTrue(os.path.exists(old.image.path))
+
+    def test_keeps_unsaved_sketch_when_request_invalid(self, generate_mock):
+        old = create_sketch(self.user, is_saved=False)
+        r = self.client.post(self.url, {"prompt": ""})
+        self.assertEqual(r.status_code, 400)
+        self.assertTrue(Sketch.objects.filter(id=old.id).exists())
+
+    def test_does_not_touch_other_users_unsaved_sketches(self, generate_mock):
+        generate_mock.return_value = b"fake image"
+        other = User.objects.create_user("olya", "olya@example.com", PASSWORD)
+        foreign = create_sketch(other, is_saved=False)
+        r = self.client.post(self.url, {"prompt": "wolf"})
+        self.assertEqual(r.status_code, 201)
+        self.assertTrue(Sketch.objects.filter(id=foreign.id).exists())
 
 
 @override_settings(MEDIA_ROOT=TEST_MEDIA)
@@ -183,8 +235,72 @@ class SketchDetailTests(APITestCase):
         r = self.client.get(self.url)
         self.assertEqual(r.status_code, 404)
 
+    def test_unsaved_sketch_not_found(self):
+        draft = create_sketch(self.user, is_saved=False)
+        self.client.force_authenticate(self.user)
+        r = self.client.get(f"/api/sketches/{draft.id}/")
+        self.assertEqual(r.status_code, 404)
+
     def test_requires_auth(self):
         r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 401)
+
+
+@override_settings(MEDIA_ROOT=TEST_MEDIA)
+class SketchSaveTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+        cls.other = User.objects.create_user("olya", "olya@example.com", PASSWORD)
+
+    def setUp(self):
+        self.sketch = create_sketch(self.user, is_saved=False)
+        self.url = f"/api/sketches/{self.sketch.id}/"
+
+    def test_saves_sketch(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.patch(self.url, {"is_saved": True})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.data["is_saved"])
+        self.assertEqual(r.data["prompt"], "wolf")
+        self.assertTrue(r.data["image"].startswith("http://"))
+        self.sketch.refresh_from_db()
+        self.assertTrue(self.sketch.is_saved)
+
+    def test_saved_sketch_appears_in_list(self):
+        self.client.force_authenticate(self.user)
+        self.client.patch(self.url, {"is_saved": True})
+        r = self.client.get("/api/sketches/")
+        self.assertEqual([s["id"] for s in r.data["results"]], [self.sketch.id])
+
+    def test_already_saved_sketch_not_found(self):
+        saved = create_sketch(self.user)
+        self.client.force_authenticate(self.user)
+        r = self.client.patch(f"/api/sketches/{saved.id}/", {"is_saved": True})
+        self.assertEqual(r.status_code, 404)
+
+    def test_cannot_save_other_users_sketch(self):
+        self.client.force_authenticate(self.other)
+        r = self.client.patch(self.url, {"is_saved": True})
+        self.assertEqual(r.status_code, 404)
+        self.sketch.refresh_from_db()
+        self.assertFalse(self.sketch.is_saved)
+
+    def test_requires_is_saved(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.patch(self.url, {}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("is_saved", r.data["error"]["details"])
+
+    def test_cannot_change_prompt(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.patch(self.url, {"is_saved": True, "prompt": "rose"})
+        self.assertEqual(r.status_code, 200)
+        self.sketch.refresh_from_db()
+        self.assertEqual(self.sketch.prompt, "wolf")
+
+    def test_requires_auth(self):
+        r = self.client.patch(self.url, {"is_saved": True})
         self.assertEqual(r.status_code, 401)
 
 

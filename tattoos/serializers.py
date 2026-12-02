@@ -17,6 +17,13 @@ class SketchDetailSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class SketchUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Sketch
+        fields = ["is_saved"]
+        extra_kwargs = {"is_saved": {"required": True}}
+
+
 class ArtistSerializer(serializers.ModelSerializer):
     class Meta:
         model = ArtistProfile

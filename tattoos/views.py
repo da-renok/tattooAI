@@ -8,7 +8,8 @@ from rest_framework.views import APIView
 from rest_framework.pagination import PageNumberPagination
 from .image_generator import generate_sketch
 from .models import Sketch, ArtistProfile
-from .serializers import SketchSerializer, SketchDetailSerializer, ArtistSerializer, ArtistDetailSerializer
+from .serializers import SketchSerializer, SketchDetailSerializer, ArtistSerializer, ArtistDetailSerializer, \
+    SketchUpdateSerializer
 from .throttles import SketchCreateThrottle
 
 
@@ -21,7 +22,7 @@ class SketchListView(APIView):
         return []
 
     def get(self, request):
-        sketches = Sketch.objects.filter(client=request.user)
+        sketches = Sketch.objects.filter(client=request.user, is_saved=True)
         paginator = PageNumberPagination()
         page = paginator.paginate_queryset(sketches, request, view=self)
         serializer = SketchSerializer(page, many=True, context={"request": request})
@@ -33,6 +34,9 @@ class SketchListView(APIView):
         style = serializer.validated_data.get("style")
         prompt = serializer.validated_data["prompt"]
         image_raw = generate_sketch(prompt, style)
+        for sketch in Sketch.objects.filter(client=request.user, is_saved=False):
+            sketch.image.delete(save=False)
+            sketch.delete()
         image = ContentFile(image_raw, name=f"{uuid4()}.jpg")
         serializer.save(client=request.user, image=image)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -42,7 +46,7 @@ class SketchDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, sketch_id):
-        sketch = get_object_or_404(Sketch, id=sketch_id, client=request.user)
+        sketch = get_object_or_404(Sketch, id=sketch_id, client=request.user, is_saved=True)
         serializer = SketchDetailSerializer(sketch, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -51,6 +55,14 @@ class SketchDetailView(APIView):
         sketch.image.delete(save=False)
         sketch.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def patch(self, request, sketch_id):
+        sketch = get_object_or_404(Sketch, id=sketch_id, client=request.user, is_saved=False)
+        serializer = SketchUpdateSerializer(sketch, data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        sketch_serializer = SketchDetailSerializer(sketch, context={"request": request})
+        return Response(sketch_serializer.data, status=status.HTTP_200_OK)
 
 
 class ArtistProfileListView(APIView):
