@@ -7,8 +7,8 @@ from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.pagination import PageNumberPagination
 from .image_generator import generate_sketch
-from .models import Sketch
-from .serializers import SketchSerializer,SketchDetailSerializer
+from .models import Sketch, ArtistProfile
+from .serializers import SketchSerializer, SketchDetailSerializer, ArtistSerializer, ArtistDetailSerializer
 from .throttles import SketchCreateThrottle
 
 
@@ -51,3 +51,20 @@ class SketchDetailView(APIView):
         sketch.image.delete(save=False)
         sketch.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ArtistProfileListView(APIView):
+    def get(self, request):
+        artists = ArtistProfile.objects.filter(is_active=True).prefetch_related("styles")
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(artists, request, view=self)
+        serializer = ArtistSerializer(page, many=True, context={"request": request})
+        return paginator.get_paginated_response(serializer.data)
+
+
+class ArtistProfileDetailView(APIView):
+    def get(self, request, artist_id):
+        artist = get_object_or_404(ArtistProfile.objects.prefetch_related("styles", "works"),
+                                   id=artist_id, is_active=True)
+        serializer = ArtistDetailSerializer(artist, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_200_OK)

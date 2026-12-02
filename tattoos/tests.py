@@ -11,7 +11,7 @@ from rest_framework.test import APITestCase
 from users.models import User
 
 from .exceptions import SketchGenerationUnavailable, SketchRequestDenied
-from .models import Sketch, Style
+from .models import ArtistProfile, PortfolioWork, Sketch, Style
 
 PASSWORD = "Str0ng-pass-123"
 TEST_MEDIA = tempfile.mkdtemp()
@@ -25,6 +25,21 @@ def create_sketch(user, prompt="wolf"):
     sketch = Sketch(client=user, prompt=prompt)
     sketch.image.save("sketch.jpg", ContentFile(b"fake image"))
     return sketch
+
+
+def create_artist(username, is_active=True):
+    user = User.objects.create_user(
+        username, f"{username}@example.com", PASSWORD, role=User.Role.ARTIST
+    )
+    return ArtistProfile.objects.create(
+        user=user, display_name=username.title(), is_active=is_active
+    )
+
+
+def create_work(artist, title="Wolf", style=None):
+    work = PortfolioWork(artist=artist, title=title, style=style)
+    work.image.save("work.jpg", ContentFile(b"fake image"))
+    return work
 
 
 @override_settings(MEDIA_ROOT=TEST_MEDIA)
@@ -197,3 +212,98 @@ class SketchDeleteTests(APITestCase):
         r = self.client.delete(self.url)
         self.assertEqual(r.status_code, 404)
         self.assertTrue(Sketch.objects.exists())
+
+
+class ArtistListTests(APITestCase):
+    url = "/api/artists/"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.style = Style.objects.create(name="Realism", slug="realism")
+        cls.artist = create_artist("mark")
+        cls.artist.styles.add(cls.style)
+        create_artist("hidden", is_active=False)
+
+    def test_is_public(self):
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+
+    def test_returns_only_active_artists(self):
+        r = self.client.get(self.url)
+        self.assertEqual(r.data["count"], 1)
+        self.assertEqual(r.data["results"][0]["id"], self.artist.id)
+
+    def test_fields(self):
+        r = self.client.get(self.url)
+        artist = r.data["results"][0]
+        self.assertEqual(
+            set(artist),
+            {"id", "display_name", "bio", "photo", "experience_years", "styles"},
+        )
+        self.assertEqual(artist["styles"], [self.style.id])
+
+    def test_paginates(self):
+        for i in range(12):
+            create_artist(f"artist{i}")
+        r = self.client.get(self.url)
+        self.assertEqual(r.data["count"], 13)
+        self.assertEqual(len(r.data["results"]), 12)
+        self.assertIsNotNone(r.data["next"])
+
+    def test_create_not_allowed(self):
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.post(self.url, {"display_name": "New"})
+        self.assertEqual(r.status_code, 405)
+
+
+@override_settings(MEDIA_ROOT=TEST_MEDIA)
+class ArtistDetailTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.style = Style.objects.create(name="Realism", slug="realism")
+        cls.artist = create_artist("mark")
+        cls.artist.styles.add(cls.style)
+        cls.other = create_artist("olya")
+
+    def setUp(self):
+        self.work = create_work(self.artist, "Lion", self.style)
+        create_work(self.other, "Rose")
+        self.url = f"/api/artists/{self.artist.id}/"
+
+    def test_returns_artist_with_works(self):
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["id"], self.artist.id)
+        self.assertEqual(r.data["styles"], [self.style.id])
+        self.assertEqual(len(r.data["works"]), 1)
+        work = r.data["works"][0]
+        self.assertEqual(work["id"], self.work.id)
+        self.assertEqual(work["title"], "Lion")
+        self.assertEqual(work["style"], self.style.id)
+        self.assertTrue(work["image"].startswith("http://"))
+
+    def test_does_not_expose_user_data(self):
+        r = self.client.get(self.url)
+        for field in ("user", "email", "phone", "username"):
+            self.assertNotIn(field, r.data)
+
+    def test_shows_only_own_works(self):
+        r = self.client.get(f"/api/artists/{self.other.id}/")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([w["title"] for w in r.data["works"]], ["Rose"])
+
+    def test_inactive_artist_not_found(self):
+        hidden = create_artist("hidden", is_active=False)
+        r = self.client.get(f"/api/artists/{hidden.id}/")
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(r.data["error"]["code"], "not_found")
+
+    def test_missing_artist_not_found(self):
+        r = self.client.get("/api/artists/999999/")
+        self.assertEqual(r.status_code, 404)
+
+    def test_query_count(self):
+        create_work(self.artist, "Wolf", self.style)
+        with self.assertNumQueries(3):
+            r = self.client.get(self.url)
+        self.assertEqual(len(r.data["works"]), 2)
