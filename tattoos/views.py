@@ -5,18 +5,27 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.views import APIView
+from rest_framework.pagination import PageNumberPagination
 from .image_generator import generate_sketch
 from .models import Sketch
 from .serializers import SketchSerializer,SketchDetailSerializer
+from .throttles import SketchCreateThrottle
 
 
 class SketchListView(APIView):
     permission_classes = [IsAuthenticated]
 
+    def get_throttles(self):
+        if self.request.method == "POST":
+            return [SketchCreateThrottle()]
+        return []
+
     def get(self, request):
         sketches = Sketch.objects.filter(client=request.user)
-        serializer = SketchSerializer(sketches, many=True, context={"request": request})
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(sketches, request, view=self)
+        serializer = SketchSerializer(page, many=True, context={"request": request})
+        return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):
         serializer = SketchSerializer(data=request.data, context={"request": request})
