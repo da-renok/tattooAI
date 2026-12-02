@@ -6,7 +6,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Django](https://img.shields.io/badge/Django-6.1-092E20?style=flat-square&logo=django&logoColor=white)
-![Gemini API](https://img.shields.io/badge/Gemini_API-8E75B2?style=flat-square&logo=googlegemini&logoColor=white)
+![Cloudflare Workers AI](https://img.shields.io/badge/Cloudflare_Workers_AI-F38020?style=flat-square&logo=cloudflare&logoColor=white)
 
 [Getting started](#getting-started) • [Environment variables](#environment-variables)
 
@@ -28,7 +28,7 @@ TattooAI Studio is a web application for a tattoo studio that helps clients find
 
 > *"I don't know how to explain it"*
 
-Integration with a generative AI API (Gemini API) to create an approximate tattoo sketch from the client's text description. This solves the problem above and gives the artist a visual basis for understanding the client's idea before developing the final custom design.
+Integration with a generative AI API (Cloudflare Workers AI, FLUX.1 schnell model) to create an approximate tattoo sketch from the client's text description. This solves the problem above and gives the artist a visual basis for understanding the client's idea before developing the final custom design.
 
 ### Main features
 
@@ -106,7 +106,8 @@ Open <http://127.0.0.1:8000/>
 | `DJANGO_SECRET_KEY` | Yes | Django secret key, individual for each developer |
 | `DEBUG` | No (default `True`) | `True` for local development, `False` in production |
 | `ALLOWED_HOSTS` | No (default `localhost,127.0.0.1`) | Comma-separated hosts the server answers to |
-| `GEMINI_API_KEY` | Not yet | Gemini API key for the upcoming sketch generation feature |
+| `CLOUDFLARE_ACCOUNT_ID` | For sketch generation | Cloudflare account ID |
+| `CLOUDFLARE_API_TOKEN` | For sketch generation | Cloudflare API token with Workers AI access |
 
 ### Django secret key
 
@@ -122,15 +123,22 @@ Copy the output into `.env`:
 DJANGO_SECRET_KEY='your-generated-key'
 ```
 
-### Gemini API key
+### Cloudflare Workers AI credentials
 
-The key is required for AI sketch generation. There are two ways to get one:
+Sketch generation uses [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/). Without these credentials, everything except sketch generation works. There are two ways to get them:
 
-- **Ask the team** for our shared key. We share it privately.
-- **Generate your own** in [Google AI Studio](https://aistudio.google.com/api-keys): sign in with a Google account, click **Create API key**, and copy it.
+- **Ask the team** for our shared credentials. We share them privately.
+- **Create your own** for free:
+  1. Sign up at [Cloudflare](https://dash.cloudflare.com/sign-up).
+  2. Open **AI** → **Workers AI** in the dashboard and select **Use REST API**.
+  3. Click **Create a Workers AI API Token** and copy the token.
+  4. Copy the **Account ID** from the same page.
 
-Add it to `.env`:
+The free plan includes a daily limit that is more than enough for testing.
+
+Add them to `.env`:
 
 ```env
-GEMINI_API_KEY='your-gemini-api-key'
+CLOUDFLARE_ACCOUNT_ID='your-account-id'
+CLOUDFLARE_API_TOKEN='your-api-token'
 ```

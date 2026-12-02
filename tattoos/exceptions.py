@@ -8,6 +8,7 @@ class SketchGenerationUnavailable(APIException):
     default_code = "sketch_generation_unavailable"
 
 
+
 class SketchRequestDenied(APIException):
     status_code = status.HTTP_400_BAD_REQUEST
     default_detail = "Please describe an idea for a tattoo."
