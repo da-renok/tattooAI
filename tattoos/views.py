@@ -16,6 +16,7 @@ from .serializers import (
     SketchUpdateSerializer,
     StyleSerializer,
     TattooRequestSerializer,
+    TattooRequestCancelSerializer,
 )
 from .throttles import SketchCreateThrottle
 
@@ -124,3 +125,11 @@ class TattooRequestDetailView(APIView):
             id=request_id, client=request.user)
         serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def patch(self, request, request_id):
+        tattoo_request = get_object_or_404(TattooRequest, id=request_id, client=request.user)
+        serializer = TattooRequestCancelSerializer(tattoo_request, data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        response_serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
+        return Response(response_serializer.data, status=status.HTTP_200_OK)

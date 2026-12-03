@@ -96,3 +96,16 @@ class TattooRequestSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+
+class TattooRequestCancelSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TattooRequest
+        fields = ["status"]
+        extra_kwargs = {"status": {"required": True}}
+
+    def validate_status(self, value):
+        if value != TattooRequest.Status.CANCELLED:
+            raise serializers.ValidationError("You can only set status to 'cancelled'.")
+        if self.instance and self.instance.status != TattooRequest.Status.NEW:
+            raise serializers.ValidationError("Only new requests can be cancelled.")
+        return value
