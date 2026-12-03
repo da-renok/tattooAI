@@ -8,9 +8,11 @@ User = get_user_model()
 
 
 class UserSerializer(serializers.ModelSerializer):
+    artist_profile_id = serializers.IntegerField(source="artist_profile.id", read_only=True)
+
     class Meta:
         model = User
-        fields = ["id", "username", "email", "first_name", "last_name", "phone", "role"]
+        fields = ["id", "username", "email", "first_name", "last_name", "phone", "role", "artist_profile_id"]
         read_only_fields = fields
 
 
