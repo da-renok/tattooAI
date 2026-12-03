@@ -1,5 +1,7 @@
 from rest_framework.test import APITestCase
 
+from tattoos.models import ArtistProfile
+
 from .models import User
 
 PASSWORD = "Str0ng-pass-123"
@@ -21,6 +23,21 @@ class MeTests(APITestCase):
     def test_requires_auth(self):
         r = self.client.get(self.url)
         self.assertEqual(r.status_code, 401)
+
+    def test_client_has_no_artist_profile(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.get(self.url)
+        self.assertIn("artist_profile_id", r.data)
+        self.assertIsNone(r.data["artist_profile_id"])
+
+    def test_artist_has_artist_profile_id(self):
+        user = User.objects.create_user(
+            "mark", "mark@example.com", PASSWORD, role=User.Role.ARTIST
+        )
+        profile = ArtistProfile.objects.create(user=user, display_name="Mark")
+        self.client.force_authenticate(user)
+        r = self.client.get(self.url)
+        self.assertEqual(r.data["artist_profile_id"], profile.id)
 
 
 class RegisterTests(APITestCase):
