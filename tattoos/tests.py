@@ -371,6 +371,40 @@ class ArtistListTests(APITestCase):
         r = self.client.post(self.url, {"display_name": "New"})
         self.assertEqual(r.status_code, 405)
 
+    def test_filters_by_style(self):
+        dotwork = Style.objects.create(name="Dotwork", slug="dotwork")
+        olya = create_artist("olya")
+        olya.styles.add(dotwork)
+        r = self.client.get(self.url, {"style": "realism"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([a["id"] for a in r.data["results"]], [self.artist.id])
+
+    def test_filter_keeps_all_artist_styles(self):
+        dotwork = Style.objects.create(name="Dotwork", slug="dotwork")
+        olya = create_artist("olya")
+        olya.styles.add(self.style, dotwork)
+        r = self.client.get(self.url, {"style": "dotwork"})
+        self.assertEqual(r.data["count"], 1)
+        self.assertCountEqual(
+            r.data["results"][0]["styles"], [self.style.id, dotwork.id]
+        )
+
+    def test_filter_skips_inactive_artists(self):
+        inactive = create_artist("inactive", is_active=False)
+        inactive.styles.add(self.style)
+        r = self.client.get(self.url, {"style": "realism"})
+        self.assertEqual([a["id"] for a in r.data["results"]], [self.artist.id])
+
+    def test_unknown_style_returns_empty_list(self):
+        r = self.client.get(self.url, {"style": "unknown"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["count"], 0)
+        self.assertEqual(r.data["results"], [])
+
+    def test_empty_style_returns_all(self):
+        r = self.client.get(self.url, {"style": ""})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["count"], 1)
 
 @override_settings(MEDIA_ROOT=TEST_MEDIA)
 class ArtistDetailTests(APITestCase):
@@ -423,3 +457,41 @@ class ArtistDetailTests(APITestCase):
         with self.assertNumQueries(3):
             r = self.client.get(self.url)
         self.assertEqual(len(r.data["works"]), 2)
+
+class StyleListTests(APITestCase):
+    url = "/api/styles/"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+        cls.realism = Style.objects.create(
+            name="Realism", slug="realism", description="Portraits"
+        )
+        cls.dotwork = Style.objects.create(
+            name="Dotwork", slug="dotwork", description="Dots"
+        )
+
+    def test_is_public(self):
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+
+    def test_returns_all_styles_sorted_by_name(self):
+        r = self.client.get(self.url)
+        self.assertEqual([s["slug"] for s in r.data], ["dotwork", "realism"])
+
+    def test_fields(self):
+        r = self.client.get(self.url)
+        self.assertEqual(
+            r.data[1],
+            {
+                "id": self.realism.id,
+                "name": "Realism",
+                "slug": "realism",
+                "description": "Portraits",
+            },
+        )
+
+    def test_create_not_allowed(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.post(self.url, {"name": "Graphic", "slug": "graphic"})
+        self.assertEqual(r.status_code, 405)

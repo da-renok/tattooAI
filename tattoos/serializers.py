@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Sketch, ArtistProfile, PortfolioWork
+from .models import Sketch, ArtistProfile, PortfolioWork, Style
 
 
 class SketchSerializer(serializers.ModelSerializer):
@@ -44,3 +44,10 @@ class ArtistDetailSerializer(ArtistSerializer):
     class Meta(ArtistSerializer.Meta):
         fields = ArtistSerializer.Meta.fields + ["works"]
         read_only_fields = fields
+
+class StyleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Style
+        fields = ["id", "name", "slug", "description"]
+        read_only_fields = fields
+
