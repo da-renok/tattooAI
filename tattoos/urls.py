@@ -1,7 +1,7 @@
 from django.urls import path
 
 from .views import SketchListView, SketchDetailView, ArtistProfileListView, ArtistProfileDetailView, StyleListView, \
-    TattooRequestListView, TattooRequestDetailView
+    TattooRequestListView, TattooRequestDetailView, ArtistRequestListView, ArtistRequestDetailView
 
 urlpatterns = [
     path("sketches/", SketchListView.as_view()),
@@ -11,4 +11,7 @@ urlpatterns = [
     path("styles/", StyleListView.as_view()),
     path("requests/", TattooRequestListView.as_view()),
     path("requests/<int:request_id>/", TattooRequestDetailView.as_view()),
+    path("artist/requests/", ArtistRequestListView.as_view()),
+    path("artist/requests/<int:request_id>/", ArtistRequestDetailView.as_view()),
 ]
+

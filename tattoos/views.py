@@ -18,6 +18,8 @@ from .serializers import (
     TattooRequestSerializer,
     TattooRequestCancelSerializer,
 )
+from .permissions import IsArtist
+
 from .throttles import SketchCreateThrottle
 
 
@@ -133,3 +135,33 @@ class TattooRequestDetailView(APIView):
         serializer.save()
         response_serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
         return Response(response_serializer.data, status=status.HTTP_200_OK)
+
+
+class ArtistRequestListView(APIView):
+    permission_classes = [IsArtist]
+
+    def get(self, request):
+        tattoo_requests = (
+            TattooRequest.objects.filter(artist=request.user.artist_profile)
+            .select_related("client", "artist", "appointment")
+            .prefetch_related("sketches", "references")
+        )
+        request_status = request.query_params.get("status")
+        if request_status:
+            tattoo_requests = tattoo_requests.filter(status=request_status)
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(tattoo_requests, request, view=self)
+        serializer = TattooRequestSerializer(page, many=True, context={"request": request})
+        return paginator.get_paginated_response(serializer.data)
+
+
+class ArtistRequestDetailView(APIView):
+    permission_classes = [IsArtist]
+
+    def get(self, request, request_id):
+        tattoo_request = get_object_or_404(
+            TattooRequest.objects.select_related("client", "artist", "appointment")
+            .prefetch_related("sketches", "references"),
+            id=request_id, artist=request.user.artist_profile)
+        serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_200_OK)
