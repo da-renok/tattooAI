@@ -68,6 +68,9 @@ class SketchDetailView(APIView):
 class ArtistProfileListView(APIView):
     def get(self, request):
         artists = ArtistProfile.objects.filter(is_active=True).prefetch_related("styles")
+        style = request.query_params.get("style")
+        if style:
+            artists = artists.filter(styles__slug=style)
         paginator = PageNumberPagination()
         page = paginator.paginate_queryset(artists, request, view=self)
         serializer = ArtistSerializer(page, many=True, context={"request": request})
