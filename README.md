@@ -106,6 +106,7 @@ Open <http://127.0.0.1:8000/>
 | `DJANGO_SECRET_KEY` | Yes | Django secret key, individual for each developer |
 | `DEBUG` | No (default `True`) | `True` for local development, `False` in production |
 | `ALLOWED_HOSTS` | No (default `localhost,127.0.0.1`) | Comma-separated hosts the server answers to |
+| `CORS_ALLOWED_ORIGINS` | No (default `http://localhost:5173`) | Comma-separated frontend origins allowed to call the API |
 | `CLOUDFLARE_ACCOUNT_ID` | For sketch generation | Cloudflare account ID |
 | `CLOUDFLARE_API_TOKEN` | For sketch generation | Cloudflare API token with Workers AI access |
 
