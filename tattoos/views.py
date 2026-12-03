@@ -7,9 +7,9 @@ from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.pagination import PageNumberPagination
 from .image_generator import generate_sketch
-from .models import Sketch, ArtistProfile
+from .models import Sketch, ArtistProfile, Style
 from .serializers import SketchSerializer, SketchDetailSerializer, ArtistSerializer, ArtistDetailSerializer, \
-    SketchUpdateSerializer
+    SketchUpdateSerializer, StyleSerializer
 from .throttles import SketchCreateThrottle
 
 
@@ -79,4 +79,10 @@ class ArtistProfileDetailView(APIView):
         artist = get_object_or_404(ArtistProfile.objects.prefetch_related("styles", "works"),
                                    id=artist_id, is_active=True)
         serializer = ArtistDetailSerializer(artist, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+class StyleListView(APIView):
+    def get(self, request):
+        styles = Style.objects.all()
+        serializer = StyleSerializer(styles, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
