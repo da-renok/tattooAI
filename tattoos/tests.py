@@ -1,17 +1,20 @@
 import os
 import shutil
 import tempfile
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.test import override_settings
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from users.models import User
 
 from .exceptions import SketchGenerationUnavailable, SketchRequestDenied
-from .models import ArtistProfile, PortfolioWork, Sketch, Style
+from .models import Appointment, ArtistProfile, PortfolioWork, RequestReference, Sketch, Style, TattooRequest
+
 
 PASSWORD = "Str0ng-pass-123"
 TEST_MEDIA = tempfile.mkdtemp()
@@ -40,6 +43,12 @@ def create_work(artist, title="Wolf", style=None):
     work = PortfolioWork(artist=artist, title=title, style=style)
     work.image.save("work.jpg", ContentFile(b"fake image"))
     return work
+
+
+def create_request(client, artist, status="new"):
+    return TattooRequest.objects.create(
+        client=client, artist=artist, description="Wolf on forearm", status=status
+    )
 
 
 @override_settings(MEDIA_ROOT=TEST_MEDIA)
@@ -494,4 +503,217 @@ class StyleListTests(APITestCase):
     def test_create_not_allowed(self):
         self.client.force_authenticate(self.user)
         r = self.client.post(self.url, {"name": "Graphic", "slug": "graphic"})
+        self.assertEqual(r.status_code, 405)
+
+
+@override_settings(MEDIA_ROOT=TEST_MEDIA)
+class ClientRequestListTests(APITestCase):
+    url = "/api/requests/"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+        cls.other = User.objects.create_user("olya", "olya@example.com", PASSWORD)
+        cls.artist = create_artist("mark")
+
+    def test_requires_auth(self):
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 401)
+
+    def test_returns_only_own_requests(self):
+        mine = create_request(self.user, self.artist)
+        create_request(self.other, self.artist)
+        self.client.force_authenticate(self.user)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([t["id"] for t in r.data["results"]], [mine.id])
+
+    def test_format(self):
+        tattoo_request = create_request(self.user, self.artist)
+        tattoo_request.sketches.add(create_sketch(self.user))
+        RequestReference.objects.create(request=tattoo_request, image="references/ref.jpg")
+        self.client.force_authenticate(self.user)
+        r = self.client.get(self.url)
+        item = r.data["results"][0]
+        self.assertEqual(item["client"]["username"], "dasha")
+        self.assertEqual(item["artist"]["display_name"], "Mark")
+        self.assertEqual(len(item["sketches"]), 1)
+        self.assertEqual(len(item["references"]), 1)
+        self.assertEqual(item["status"], "new")
+        self.assertIsNone(item["appointment"])
+
+    def test_query_count(self):
+        self.client.force_authenticate(self.user)
+        create_request(self.user, self.artist)
+        with self.assertNumQueries(4):
+            self.client.get(self.url)
+        for _ in range(2):
+            tattoo_request = create_request(self.user, self.artist)
+            tattoo_request.sketches.add(create_sketch(self.user))
+            RequestReference.objects.create(request=tattoo_request, image="references/ref.jpg")
+        with self.assertNumQueries(4):
+            self.client.get(self.url)
+
+
+class ClientRequestDetailTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+        cls.other = User.objects.create_user("olya", "olya@example.com", PASSWORD)
+        cls.artist = create_artist("mark")
+
+    def setUp(self):
+        self.tattoo_request = create_request(self.user, self.artist)
+        self.url = f"/api/requests/{self.tattoo_request.id}/"
+
+    def test_returns_own_request(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["id"], self.tattoo_request.id)
+        self.assertEqual(r.data["description"], "Wolf on forearm")
+
+    def test_other_users_request_not_found(self):
+        self.client.force_authenticate(self.other)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 404)
+
+    def test_shows_appointment(self):
+        starts_at = timezone.now()
+        Appointment.objects.create(
+            request=self.tattoo_request,
+            starts_at=starts_at,
+            ends_at=starts_at + timedelta(hours=2),
+        )
+        self.client.force_authenticate(self.user)
+        r = self.client.get(self.url)
+        self.assertIn("starts_at", r.data["appointment"])
+        self.assertIn("ends_at", r.data["appointment"])
+
+
+class RequestCancelTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+        cls.other = User.objects.create_user("olya", "olya@example.com", PASSWORD)
+        cls.artist = create_artist("mark")
+
+    def setUp(self):
+        self.tattoo_request = create_request(self.user, self.artist)
+        self.url = f"/api/requests/{self.tattoo_request.id}/"
+
+    def test_cancels_new_request(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.patch(self.url, {"status": "cancelled"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["status"], "cancelled")
+        self.tattoo_request.refresh_from_db()
+        self.assertEqual(self.tattoo_request.status, "cancelled")
+
+    def test_cannot_cancel_accepted_request(self):
+        accepted = create_request(self.user, self.artist, status="accepted")
+        self.client.force_authenticate(self.user)
+        r = self.client.patch(f"/api/requests/{accepted.id}/", {"status": "cancelled"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("status", r.data["error"]["details"])
+        accepted.refresh_from_db()
+        self.assertEqual(accepted.status, "accepted")
+
+    def test_cannot_set_other_status(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.patch(self.url, {"status": "completed"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("status", r.data["error"]["details"])
+        self.tattoo_request.refresh_from_db()
+        self.assertEqual(self.tattoo_request.status, "new")
+
+    def test_ignores_other_fields(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.patch(self.url, {"status": "cancelled", "artist_comment": "hacked"})
+        self.assertEqual(r.status_code, 200)
+        self.tattoo_request.refresh_from_db()
+        self.assertEqual(self.tattoo_request.artist_comment, "")
+
+    def test_other_users_request_not_found(self):
+        self.client.force_authenticate(self.other)
+        r = self.client.patch(self.url, {"status": "cancelled"})
+        self.assertEqual(r.status_code, 404)
+        self.tattoo_request.refresh_from_db()
+        self.assertEqual(self.tattoo_request.status, "new")
+
+
+class ArtistRequestListTests(APITestCase):
+    url = "/api/artist/requests/"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+        cls.artist = create_artist("mark")
+        cls.other = create_artist("olya")
+
+    def test_requires_auth(self):
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 401)
+
+    def test_client_forbidden(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 403)
+
+    def test_artist_role_without_profile_forbidden(self):
+        ghost = User.objects.create_user(
+            "ghost", "ghost@example.com", PASSWORD, role=User.Role.ARTIST
+        )
+        self.client.force_authenticate(ghost)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 403)
+
+    def test_returns_only_own_requests(self):
+        mine = create_request(self.user, self.artist)
+        create_request(self.user, self.other)
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([t["id"] for t in r.data["results"]], [mine.id])
+
+    def test_filters_by_status(self):
+        new = create_request(self.user, self.artist)
+        create_request(self.user, self.artist, status="accepted")
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.get(self.url, {"status": "new"})
+        self.assertEqual([t["id"] for t in r.data["results"]], [new.id])
+
+    def test_unknown_status_returns_empty_list(self):
+        create_request(self.user, self.artist)
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.get(self.url, {"status": "abc"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["count"], 0)
+
+
+class ArtistRequestDetailTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+        cls.artist = create_artist("mark")
+        cls.other = create_artist("olya")
+
+    def setUp(self):
+        self.tattoo_request = create_request(self.user, self.artist)
+        self.url = f"/api/artist/requests/{self.tattoo_request.id}/"
+
+    def test_returns_own_request(self):
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["client"]["email"], "dasha@example.com")
+
+    def test_other_artist_request_not_found(self):
+        self.client.force_authenticate(self.other.user)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 404)
+
+    def test_patch_not_allowed(self):
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.patch(self.url, {"status": "accepted"})
         self.assertEqual(r.status_code, 405)

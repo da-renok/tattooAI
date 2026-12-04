@@ -7,9 +7,10 @@ from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.pagination import PageNumberPagination
 from .image_generator import generate_sketch
-from .models import Sketch, ArtistProfile, Style
+from .models import Sketch, ArtistProfile, Style, TattooRequest
+from .permissions import IsArtist
 from .serializers import SketchSerializer, SketchDetailSerializer, ArtistSerializer, ArtistDetailSerializer, \
-    SketchUpdateSerializer, StyleSerializer
+    SketchUpdateSerializer, StyleSerializer, TattooRequestSerializer, TattooRequestCancelSerializer
 from .throttles import SketchCreateThrottle
 
 
@@ -84,8 +85,74 @@ class ArtistProfileDetailView(APIView):
         serializer = ArtistDetailSerializer(artist, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+
 class StyleListView(APIView):
     def get(self, request):
         styles = Style.objects.all()
         serializer = StyleSerializer(styles, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class TattooRequestListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        tattoo_requests = (
+            TattooRequest.objects.filter(client=request.user)
+            .select_related("client", "artist", "appointment")
+            .prefetch_related("sketches", "references")
+        )
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(tattoo_requests, request, view=self)
+        serializer = TattooRequestSerializer(page, many=True, context={"request": request})
+        return paginator.get_paginated_response(serializer.data)
+
+
+class TattooRequestDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, request_id):
+        tattoo_request = get_object_or_404(
+            TattooRequest.objects.select_related("client", "artist", "appointment")
+            .prefetch_related("sketches", "references"),
+            id=request_id, client=request.user)
+        serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def patch(self, request, request_id):
+        tattoo_request = get_object_or_404(TattooRequest, id=request_id, client=request.user)
+        serializer = TattooRequestCancelSerializer(tattoo_request, data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        response_serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
+        return Response(response_serializer.data, status=status.HTTP_200_OK)
+
+
+class ArtistRequestListView(APIView):
+    permission_classes = [IsArtist]
+
+    def get(self, request):
+        tattoo_requests = (
+            TattooRequest.objects.filter(artist=request.user.artist_profile)
+            .select_related("client", "artist", "appointment")
+            .prefetch_related("sketches", "references")
+        )
+        request_status = request.query_params.get("status")
+        if request_status:
+            tattoo_requests = tattoo_requests.filter(status=request_status)
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(tattoo_requests, request, view=self)
+        serializer = TattooRequestSerializer(page, many=True, context={"request": request})
+        return paginator.get_paginated_response(serializer.data)
+
+
+class ArtistRequestDetailView(APIView):
+    permission_classes = [IsArtist]
+
+    def get(self, request, request_id):
+        tattoo_request = get_object_or_404(
+            TattooRequest.objects.select_related("client", "artist", "appointment")
+            .prefetch_related("sketches", "references"),
+            id=request_id, artist=request.user.artist_profile)
+        serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
