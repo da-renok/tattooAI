@@ -1,7 +1,5 @@
 import os
 import shutil
-import os
-import shutil
 import tempfile
 from datetime import timedelta
 from unittest.mock import patch
@@ -506,6 +504,7 @@ class StyleListTests(APITestCase):
         self.client.force_authenticate(self.user)
         r = self.client.post(self.url, {"name": "Graphic", "slug": "graphic"})
         self.assertEqual(r.status_code, 405)
+
 
 @override_settings(MEDIA_ROOT=TEST_MEDIA)
 class ClientRequestListTests(APITestCase):

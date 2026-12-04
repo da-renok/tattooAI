@@ -8,18 +8,9 @@ from rest_framework.views import APIView
 from rest_framework.pagination import PageNumberPagination
 from .image_generator import generate_sketch
 from .models import Sketch, ArtistProfile, Style, TattooRequest
-from .serializers import (
-    SketchSerializer,
-    SketchDetailSerializer,
-    ArtistSerializer,
-    ArtistDetailSerializer,
-    SketchUpdateSerializer,
-    StyleSerializer,
-    TattooRequestSerializer,
-    TattooRequestCancelSerializer,
-)
 from .permissions import IsArtist
-
+from .serializers import SketchSerializer, SketchDetailSerializer, ArtistSerializer, ArtistDetailSerializer, \
+    SketchUpdateSerializer, StyleSerializer, TattooRequestSerializer, TattooRequestCancelSerializer
 from .throttles import SketchCreateThrottle
 
 

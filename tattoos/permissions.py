@@ -11,4 +11,3 @@ class IsArtist(BasePermission):
             and user.role == User.Role.ARTIST
             and hasattr(user, "artist_profile")
         )
-

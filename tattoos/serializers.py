@@ -4,6 +4,7 @@ from users.models import User
 
 from .models import Sketch, ArtistProfile, PortfolioWork, Style, TattooRequest, RequestReference, Appointment
 
+
 class SketchSerializer(serializers.ModelSerializer):
     class Meta:
         model = Sketch
@@ -46,11 +47,13 @@ class ArtistDetailSerializer(ArtistSerializer):
         fields = ArtistSerializer.Meta.fields + ["works"]
         read_only_fields = fields
 
+
 class StyleSerializer(serializers.ModelSerializer):
     class Meta:
         model = Style
         fields = ["id", "name", "slug", "description"]
         read_only_fields = fields
+
 
 class RequestClientSerializer(serializers.ModelSerializer):
     class Meta:
