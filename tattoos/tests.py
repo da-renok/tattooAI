@@ -1,3 +1,4 @@
+import io
 import os
 import shutil
 import tempfile
@@ -6,8 +7,10 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 from django.core.files.base import ContentFile
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.utils import timezone
+from PIL import Image
 from rest_framework.test import APITestCase
 
 from users.models import User
@@ -50,6 +53,10 @@ def create_request(client, artist, status="new"):
         client=client, artist=artist, description="Wolf on forearm", status=status
     )
 
+def image_file(name="ref.jpg"):
+    buffer = io.BytesIO()
+    Image.new("RGB", (10, 10), "red").save(buffer, format="JPEG")
+    return SimpleUploadedFile(name, buffer.getvalue(), content_type="image/jpeg")
 
 @override_settings(MEDIA_ROOT=TEST_MEDIA)
 class SketchListTests(APITestCase):
@@ -338,6 +345,16 @@ class SketchDeleteTests(APITestCase):
         self.assertEqual(r.status_code, 404)
         self.assertTrue(Sketch.objects.exists())
 
+    def test_cannot_delete_sketch_attached_to_request(self):
+        path = self.sketch.image.path
+        tattoo_request = create_request(self.user, create_artist("mark"))
+        tattoo_request.sketches.add(self.sketch)
+        self.client.force_authenticate(self.user)
+        r = self.client.delete(self.url)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("sketch", r.data["error"]["details"])
+        self.assertTrue(Sketch.objects.exists())
+        self.assertTrue(os.path.exists(path))
 
 class ArtistListTests(APITestCase):
     url = "/api/artists/"
@@ -713,7 +730,255 @@ class ArtistRequestDetailTests(APITestCase):
         r = self.client.get(self.url)
         self.assertEqual(r.status_code, 404)
 
-    def test_patch_not_allowed(self):
+
+@override_settings(MEDIA_ROOT=TEST_MEDIA)
+class RequestCreateTests(APITestCase):
+    url = "/api/requests/"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+        cls.other = User.objects.create_user("olya", "olya@example.com", PASSWORD)
+        cls.artist = create_artist("mark")
+
+    def payload(self, **overrides):
+        data = {"artist": self.artist.id, "description": "Wolf on forearm"}
+        data.update(overrides)
+        return data
+
+    def test_requires_auth(self):
+        r = self.client.post(self.url, self.payload(), format="multipart")
+        self.assertEqual(r.status_code, 401)
+
+    def test_creates_request(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.post(self.url, self.payload(), format="multipart")
+        self.assertEqual(r.status_code, 201)
+        tattoo_request = TattooRequest.objects.get()
+        self.assertEqual(tattoo_request.client, self.user)
+        self.assertEqual(tattoo_request.artist, self.artist)
+        self.assertEqual(tattoo_request.status, "new")
+        self.assertEqual(r.data["status"], "new")
+
+    def test_attaches_sketches_and_references(self):
+        first = create_sketch(self.user)
+        second = create_sketch(self.user)
+        self.client.force_authenticate(self.user)
+        data = self.payload(
+            sketches=[first.id, second.id],
+            references=[image_file("a.jpg"), image_file("b.jpg")],
+        )
+        r = self.client.post(self.url, data, format="multipart")
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(len(r.data["sketches"]), 2)
+        self.assertEqual(len(r.data["references"]), 2)
+        tattoo_request = TattooRequest.objects.get()
+        self.assertEqual(tattoo_request.sketches.count(), 2)
+        self.assertEqual(tattoo_request.references.count(), 2)
+
+    def test_ignores_status_and_client(self):
+        self.client.force_authenticate(self.user)
+        data = self.payload(status="accepted", client=self.other.id, artist_comment="hacked")
+        r = self.client.post(self.url, data, format="multipart")
+        self.assertEqual(r.status_code, 201)
+        tattoo_request = TattooRequest.objects.get()
+        self.assertEqual(tattoo_request.client, self.user)
+        self.assertEqual(tattoo_request.status, "new")
+        self.assertEqual(tattoo_request.artist_comment, "")
+
+    def test_rejects_foreign_sketch(self):
+        foreign = create_sketch(self.other)
+        self.client.force_authenticate(self.user)
+        r = self.client.post(self.url, self.payload(sketches=[foreign.id]), format="multipart")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("sketches", r.data["error"]["details"])
+        self.assertFalse(TattooRequest.objects.exists())
+
+    def test_rejects_unsaved_sketch(self):
+        unsaved = create_sketch(self.user, is_saved=False)
+        self.client.force_authenticate(self.user)
+        r = self.client.post(self.url, self.payload(sketches=[unsaved.id]), format="multipart")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("sketches", r.data["error"]["details"])
+        self.assertFalse(TattooRequest.objects.exists())
+
+    def test_rejects_inactive_artist(self):
+        inactive = create_artist("ghost", is_active=False)
+        self.client.force_authenticate(self.user)
+        r = self.client.post(self.url, self.payload(artist=inactive.id), format="multipart")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("artist", r.data["error"]["details"])
+        self.assertFalse(TattooRequest.objects.exists())
+
+    def test_cannot_request_self(self):
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.post(self.url, self.payload(), format="multipart")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("artist", r.data["error"]["details"])
+        self.assertFalse(TattooRequest.objects.exists())
+
+    def test_rejects_too_many_references(self):
+        self.client.force_authenticate(self.user)
+        data = self.payload(references=[image_file(f"{i}.jpg") for i in range(6)])
+        r = self.client.post(self.url, data, format="multipart")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("references", r.data["error"]["details"])
+        self.assertFalse(TattooRequest.objects.exists())
+
+    def test_rejects_non_image_reference(self):
+        self.client.force_authenticate(self.user)
+        note = SimpleUploadedFile("note.txt", b"not an image", content_type="text/plain")
+        r = self.client.post(self.url, self.payload(references=[note]), format="multipart")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("references", r.data["error"]["details"])
+        self.assertFalse(TattooRequest.objects.exists())
+
+    def test_description_required(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.post(self.url, {"artist": self.artist.id}, format="multipart")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("description", r.data["error"]["details"])
+
+
+class ArtistRequestUpdateTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user("dasha", "dasha@example.com", PASSWORD)
+        cls.artist = create_artist("mark")
+        cls.other = create_artist("olya")
+
+    def setUp(self):
+        self.tattoo_request = create_request(self.user, self.artist)
+        self.url = f"/api/artist/requests/{self.tattoo_request.id}/"
+        self.starts_at = timezone.now() + timedelta(days=1)
+        self.ends_at = self.starts_at + timedelta(hours=2)
+
+    def payload(self, **overrides):
+        data = {
+            "status": "accepted",
+            "starts_at": self.starts_at.isoformat(),
+            "ends_at": self.ends_at.isoformat(),
+        }
+        data.update(overrides)
+        return data
+
+    def test_accepts_with_appointment(self):
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.patch(self.url, self.payload())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["status"], "accepted")
+        self.assertIsNotNone(r.data["appointment"])
+        self.assertTrue(Appointment.objects.filter(request=self.tattoo_request).exists())
+
+    def test_accept_requires_dates(self):
         self.client.force_authenticate(self.artist.user)
         r = self.client.patch(self.url, {"status": "accepted"})
-        self.assertEqual(r.status_code, 405)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("starts_at", r.data["error"]["details"])
+        self.assertFalse(Appointment.objects.exists())
+        self.tattoo_request.refresh_from_db()
+        self.assertEqual(self.tattoo_request.status, "new")
+
+    def test_ends_before_starts(self):
+        self.client.force_authenticate(self.artist.user)
+        ends_at = self.starts_at - timedelta(hours=1)
+        r = self.client.patch(self.url, self.payload(ends_at=ends_at.isoformat()))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("ends_at", r.data["error"]["details"])
+        self.assertFalse(Appointment.objects.exists())
+
+    def test_starts_in_past(self):
+        self.client.force_authenticate(self.artist.user)
+        starts_at = timezone.now() - timedelta(hours=2)
+        ends_at = starts_at + timedelta(hours=1)
+        r = self.client.patch(
+            self.url, self.payload(starts_at=starts_at.isoformat(), ends_at=ends_at.isoformat())
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("starts_at", r.data["error"]["details"])
+        self.assertFalse(Appointment.objects.exists())
+
+    def test_overlapping_appointment_rejected(self):
+        busy = create_request(self.user, self.artist, status="accepted")
+        Appointment.objects.create(request=busy, starts_at=self.starts_at, ends_at=self.ends_at)
+        self.client.force_authenticate(self.artist.user)
+        starts_at = self.starts_at + timedelta(hours=1)
+        ends_at = self.starts_at + timedelta(hours=3)
+        r = self.client.patch(
+            self.url, self.payload(starts_at=starts_at.isoformat(), ends_at=ends_at.isoformat())
+        )
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("starts_at", r.data["error"]["details"])
+        self.tattoo_request.refresh_from_db()
+        self.assertEqual(self.tattoo_request.status, "new")
+
+    def test_adjacent_appointment_allowed(self):
+        busy = create_request(self.user, self.artist, status="accepted")
+        Appointment.objects.create(request=busy, starts_at=self.starts_at, ends_at=self.ends_at)
+        self.client.force_authenticate(self.artist.user)
+        ends_at = self.ends_at + timedelta(hours=2)
+        r = self.client.patch(
+            self.url, self.payload(starts_at=self.ends_at.isoformat(), ends_at=ends_at.isoformat())
+        )
+        self.assertEqual(r.status_code, 200)
+
+    def test_other_artist_appointment_does_not_conflict(self):
+        busy = create_request(self.user, self.other, status="accepted")
+        Appointment.objects.create(request=busy, starts_at=self.starts_at, ends_at=self.ends_at)
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.patch(self.url, self.payload())
+        self.assertEqual(r.status_code, 200)
+
+    def test_declines_with_comment(self):
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.patch(self.url, {"status": "declined", "artist_comment": "Fully booked"})
+        self.assertEqual(r.status_code, 200)
+        self.tattoo_request.refresh_from_db()
+        self.assertEqual(self.tattoo_request.status, "declined")
+        self.assertEqual(self.tattoo_request.artist_comment, "Fully booked")
+
+    def test_completes_accepted_request(self):
+        accepted = create_request(self.user, self.artist, status="accepted")
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.patch(f"/api/artist/requests/{accepted.id}/", {"status": "completed"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["status"], "completed")
+
+    def test_invalid_transition(self):
+        declined = create_request(self.user, self.artist, status="declined")
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.patch(f"/api/artist/requests/{declined.id}/", self.payload())
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("status", r.data["error"]["details"])
+        r = self.client.patch(self.url, {"status": "completed"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("status", r.data["error"]["details"])
+
+    def test_cannot_update_cancelled_request(self):
+        cancelled = create_request(self.user, self.artist, status="cancelled")
+        self.client.force_authenticate(self.artist.user)
+        for new_status in ["accepted", "declined", "completed"]:
+            r = self.client.patch(
+                f"/api/artist/requests/{cancelled.id}/", self.payload(status=new_status)
+            )
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("status", r.data["error"]["details"])
+
+    def test_ignores_other_fields(self):
+        self.client.force_authenticate(self.artist.user)
+        r = self.client.patch(self.url, {"status": "declined", "description": "hacked"})
+        self.assertEqual(r.status_code, 200)
+        self.tattoo_request.refresh_from_db()
+        self.assertEqual(self.tattoo_request.description, "Wolf on forearm")
+
+    def test_other_artist_request_not_found(self):
+        self.client.force_authenticate(self.other.user)
+        r = self.client.patch(self.url, {"status": "declined"})
+        self.assertEqual(r.status_code, 404)
+        self.tattoo_request.refresh_from_db()
+        self.assertEqual(self.tattoo_request.status, "new")
+
+    def test_client_forbidden(self):
+        self.client.force_authenticate(self.user)
+        r = self.client.patch(self.url, {"status": "declined"})
+        self.assertEqual(r.status_code, 403)
