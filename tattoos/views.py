@@ -10,7 +10,8 @@ from .image_generator import generate_sketch
 from .models import Sketch, ArtistProfile, Style, TattooRequest
 from .permissions import IsArtist
 from .serializers import SketchSerializer, SketchDetailSerializer, ArtistSerializer, ArtistDetailSerializer, \
-    SketchUpdateSerializer, StyleSerializer, TattooRequestSerializer, TattooRequestCancelSerializer
+    SketchUpdateSerializer, StyleSerializer, TattooRequestSerializer, TattooRequestCancelSerializer, \
+    TattooRequestCreateSerializer
 from .throttles import SketchCreateThrottle
 
 
@@ -107,6 +108,12 @@ class TattooRequestListView(APIView):
         serializer = TattooRequestSerializer(page, many=True, context={"request": request})
         return paginator.get_paginated_response(serializer.data)
 
+    def post(self, request):
+        serializer = TattooRequestCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        tattoo_request = serializer.save(client=request.user)
+        response_serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
+        return Response(response_serializer.data, status=status.HTTP_201_CREATED)
 
 class TattooRequestDetailView(APIView):
     permission_classes = [IsAuthenticated]
