@@ -13,6 +13,7 @@ from .serializers import SketchSerializer, SketchDetailSerializer, ArtistSeriali
     SketchUpdateSerializer, StyleSerializer, TattooRequestSerializer, TattooRequestCancelSerializer, \
     TattooRequestCreateSerializer, ArtistRequestUpdateSerializer
 from .throttles import SketchCreateThrottle
+from rest_framework.exceptions import ValidationError
 
 
 class SketchListView(APIView):
@@ -54,6 +55,8 @@ class SketchDetailView(APIView):
 
     def delete(self, request, sketch_id):
         sketch = get_object_or_404(Sketch, id=sketch_id, client=request.user)
+        if sketch.tattoo_requests.exists():
+            raise ValidationError({"sketch": ["Sketch is attached to a request and cannot be deleted."]})
         sketch.image.delete(save=False)
         sketch.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
