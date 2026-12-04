@@ -10,8 +10,10 @@ from .image_generator import generate_sketch
 from .models import Sketch, ArtistProfile, Style, TattooRequest
 from .permissions import IsArtist
 from .serializers import SketchSerializer, SketchDetailSerializer, ArtistSerializer, ArtistDetailSerializer, \
-    SketchUpdateSerializer, StyleSerializer, TattooRequestSerializer, TattooRequestCancelSerializer
+    SketchUpdateSerializer, StyleSerializer, TattooRequestSerializer, TattooRequestCancelSerializer, \
+    TattooRequestCreateSerializer, ArtistRequestUpdateSerializer
 from .throttles import SketchCreateThrottle
+from rest_framework.exceptions import ValidationError
 
 
 class SketchListView(APIView):
@@ -53,6 +55,8 @@ class SketchDetailView(APIView):
 
     def delete(self, request, sketch_id):
         sketch = get_object_or_404(Sketch, id=sketch_id, client=request.user)
+        if sketch.tattoo_requests.exists():
+            raise ValidationError({"sketch": ["Sketch is attached to a request and cannot be deleted."]})
         sketch.image.delete(save=False)
         sketch.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -107,6 +111,12 @@ class TattooRequestListView(APIView):
         serializer = TattooRequestSerializer(page, many=True, context={"request": request})
         return paginator.get_paginated_response(serializer.data)
 
+    def post(self, request):
+        serializer = TattooRequestCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        tattoo_request = serializer.save(client=request.user)
+        response_serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
+        return Response(response_serializer.data, status=status.HTTP_201_CREATED)
 
 class TattooRequestDetailView(APIView):
     permission_classes = [IsAuthenticated]
@@ -156,3 +166,11 @@ class ArtistRequestDetailView(APIView):
             id=request_id, artist=request.user.artist_profile)
         serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def patch(self, request, request_id):
+        tattoo_request = get_object_or_404(TattooRequest, id=request_id, artist=request.user.artist_profile)
+        serializer = ArtistRequestUpdateSerializer(tattoo_request, data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        response_serializer = TattooRequestSerializer(tattoo_request, context={"request": request})
+        return Response(response_serializer.data, status=status.HTTP_200_OK)
